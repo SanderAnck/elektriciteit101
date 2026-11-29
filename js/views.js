@@ -760,7 +760,7 @@ function pupilsCardHtml(classes, pupils) {
     ${mine.length ? `<div class="table-wrap"><table class="progress-table">
       <thead><tr><th>Leerling</th>${LESSONS.map((l) => `<th class="th-${l.block}" title="${esc(l.title)}">${l.nr}</th>`).join('')}<th>★</th><th>Laatst gezien</th><th></th></tr></thead>
       <tbody>${mine.map((p) => `<tr><td class="who">${esc(p.icon)} ${esc(p.name)}</td>
-        ${LESSONS.map((l) => { const st = Number(p.lessons?.[l.id]) || 0; return `<td class="cell${st ? ' is-done' : ''}">${st ? '★'.repeat(st) : '·'}</td>`; }).join('')}
+        ${LESSONS.map((l) => { const st = Number(p.lessons?.[l.nr]) || 0; return `<td class="cell${st ? ' is-done' : ''}">${st ? '★'.repeat(st) : '·'}</td>`; }).join('')}
         <td class="tot">${Number(p.stars) || 0}</td>
         <td class="muted small" title="${esc(p.lastDevice || '')}">${esc(when(p.lastSeen))}${p.lastDevice ? `<br>${esc(p.lastDevice)}` : ''}</td>
         <td class="row-actions"><button type="button" class="btn btn--small btn--ghost" data-pupil-rename="${esc(p.id)}">Hernoem</button>
