@@ -173,10 +173,33 @@ export async function setupPupil({ name, icon, klas = null }) {
   return me();
 }
 
+// The sheet uses the lesson number that pupils see in the app (nr), not the internal id.
+const nrOf = (id) => LESSONS.find((l) => l.id === Number(id))?.nr ?? Number(id);
+/** A row from the sheet: by title (also right for rows from before 0.9.1), else by number. */
+const idOfRow = (r) => (LESSONS.find((l) => r.title && l.title === r.title) || LESSONS.find((l) => l.nr === Number(r.lessonId)))?.id;
+
+/** A row written before 0.9.1, with the internal id instead of the lesson number. */
+const oldNumber = (r) => {
+  const l = r.title && LESSONS.find((x) => x.title === r.title);
+  return Boolean(l && Number(r.lessonId) !== l.nr);
+};
+
+/** Correct the sheet: clear this pupil's rows and send all results again with the right numbers. */
+async function renumber(profileId) {
+  for (const r of await db.getAll('progress')) if (r.profileId === profileId && r.done) await db.put('progress', { ...r, pending: true });
+  const s = await getSettings();
+  await saveSettings({ cloudDirty: true, cloudOps: [...(s.cloudOps || []), { op: 'reset', profileId }] });
+  await syncNow();
+}
+
 /** Make the local copy equal to the sheet, but keep results that were not sent yet. */
 async function replaceProgress(profileId, rows) {
   let changedAny = false;
-  const central = new Map(rows.map((r) => [Number(r.lessonId), r]));
+  const central = new Map();
+  for (const r of rows) {
+    const lessonId = idOfRow(r);
+    if (lessonId !== undefined) central.set(lessonId, { ...r, lessonId });
+  }
   for (const old of await db.getAll('progress')) {
     if (old.profileId !== profileId || old.pending) continue;
     if (!central.has(Number(old.lessonId))) { await db.delete('progress', old.id); changedAny = true; }
@@ -243,7 +266,7 @@ async function doSync() {
       klasId: s.cloudKlas?.id || undefined,
       ops,
       pupils: profiles.map((p) => ({ id: p.id })),
-      progress: pending.map((r) => ({ profileId: r.profileId, lessonId: r.lessonId, title: title(r.lessonId), stars: r.stars, fails: r.fails, hints: r.hints, doneAt: r.doneAt })),
+      progress: pending.map((r) => ({ profileId: r.profileId, lessonId: nrOf(r.lessonId), title: title(r.lessonId), stars: r.stars, fails: r.fails, hints: r.hints, doneAt: r.doneAt })),
     });
     // Results saved again while we were sending stay pending.
     for (const r of pending) {
@@ -333,7 +356,10 @@ export async function pullProgress(profileId, { force = false } = {}) {
       await db.put('profiles', { ...now, name: res.pupil.name, klasId: res.pupil.klasId });
       changed = true;
     }
-    return (await replaceProgress(profileId, res.progress || [])) || changed;
+    const rows = res.progress || [];
+    changed = (await replaceProgress(profileId, rows)) || changed;
+    if (rows.some(oldNumber)) await renumber(profileId);
+    return changed;
   } catch (err) {
     if (err instanceof ResetError) return true;
     if (err.gone) {
