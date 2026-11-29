@@ -16,7 +16,7 @@ geen account, geen tracking. Gemaakt voor laptops en Chromebooks in liggende sta
 | `index.html` | App-shell met topbalk en navigatie |
 | `css/app.css` | Design system: kleurtokens, typografie, knoppen, kaarten, werkscherm |
 | `js/app.js` | Hash-router (`#/start`, `#/zandbak`, `#/opdrachten`, `#/les/3`, `#/leerkracht`), topbalk, service worker |
-| `js/views.js` | Schermen: start, profielen, zandbak, opdrachten, les, leerkrachtendeel |
+| `js/views.js` | Schermen: start, welkom (naam en klas), zandbak, opdrachten, les, leerkrachtendeel |
 | `js/workspace.js` | Werkscherm: knoppenbalk, gereedschapskist, werkblad, zijpaneel, sneltoetsen |
 | `js/cloud.js` | Optionele centrale opslag in een Google Sheet |
 | `google/` | Apps Script voor de Google Sheet en de handleiding `KOPPELING.md` |
@@ -89,10 +89,10 @@ maak je een back-up (export/import als bestand).
 
 ## Centrale opslag (optioneel)
 
-Standaard blijft alles op het toestel. Koppel je een Google Sheet, dan staan klassen,
-profielen en sterren centraal en houden de Chromebooks enkel een tijdelijke kopie bij.
-Leerlingen kiezen hun klas en hun profiel, op elk gekoppeld toestel. Vanuit de app beheer
-je de klassen en kan je de sheet volledig wissen om opnieuw te beginnen.
+Elke leerling heeft een eigen Chromebook en logt nergens in. Standaard blijft alles op
+het toestel. Koppel je een Google Sheet, dan kiest de leerling één keer zijn klas en
+vult hij één keer zijn naam in; daarna komen zijn resultaten vanzelf per klas in de sheet.
+Vanuit de app beheer je de klassen en kan je de sheet volledig wissen om opnieuw te beginnen.
 Zie [`google/KOPPELING.md`](google/KOPPELING.md).
 
 ## Lokaal testen

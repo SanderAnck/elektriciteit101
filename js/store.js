@@ -38,21 +38,18 @@ export async function listProfiles() {
   return (await db.getAll('profiles')).sort((a, b) => a.name.localeCompare(b.name, 'nl'));
 }
 
+/** The pupil of this Chromebook (one pupil per device). */
 export async function currentProfile() {
   const s = await getSettings();
   if (!s.currentProfile) return null;
   return (await db.get('profiles', s.currentProfile)) || null;
 }
 
-export async function createProfile(name, icon) {
-  const s = await getSettings();
-  const p = { id: `u${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`, name: name.trim().slice(0, 20), icon, createdAt: new Date().toISOString() };
-  // Connected: the profile belongs to the class of this device and is made centrally.
-  if (s.cloudKlas) p.klasId = s.cloudKlas.id;
-  await db.put('profiles', p);
-  await saveSettings({ currentProfile: p.id });
-  changed({ op: 'create', profile: p });
-  return p;
+export async function renameProfile(id, name, icon) {
+  const p = await db.get('profiles', id);
+  if (!p) return;
+  await db.put('profiles', { ...p, name: name.trim().slice(0, 20) || p.name, icon: icon || p.icon, registered: false });
+  changed();
 }
 
 export async function deleteProfile(id) {
