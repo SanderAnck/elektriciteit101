@@ -1,8 +1,9 @@
-# Centrale opslag in Google Drive (versie 4)
+# Resultaten centraal in een Google Sheet (versie 5)
 
-Met deze koppeling staan alle **klassen, leerlingprofielen en sterren** in één Google Sheet
-in jouw Drive. De Chromebooks houden enkel een tijdelijke kopie bij van de leerling die er
-op dat moment aan werkt. Op de Chromebooks hoeft niemand met Google in te loggen.
+Elke leerling werkt op een eigen Chromebook. Met deze koppeling komen de **resultaten van
+al je leerlingen, per klas**, in één Google Sheet in jouw Drive. Leerlingen loggen nergens
+in en hebben geen codes: ze kiezen één keer hun klas en vullen één keer hun voornaam in.
+Daarna stuurt de Chromebook de sterren vanzelf door.
 
 Wat er in de sheet komt: de klasnamen, de voornaam of bijnaam en het icoontje van elke
 leerling, de naam van het laatste toestel, en per les de sterren, het aantal fouten en
@@ -45,7 +46,7 @@ hints en wanneer de les af was. Niets anders.
 1. Open de app en ga naar het **leerkrachtendeel** (hoedje rechtsboven, code `1234`
    zolang het toestel niet gekoppeld is).
 2. Vul bij **Koppelen aan Google Sheet** de URL, de toestelcode en een naam voor dit
-   toestel in en klik op **Koppelen**. Wat er nog lokaal op dit toestel stond, wordt gewist.
+   toestel in en klik op **Koppelen**.
 3. Geef daarna je **leerkrachtcode** in. Vanaf nu opent het leerkrachtendeel met die code.
 
 ## 5. Maak je klassen
@@ -57,45 +58,36 @@ hints en wanneer de les af was. Niets anders.
 
 ## 6. Koppel de Chromebooks
 
-Open op elke Chromebook één keer de koppellink (bv. via Classroom of mail) en geef het
-toestel een naam (bv. `Chromebook 7`). Klaar:
+Laat elke leerling op zijn eigen Chromebook één keer de koppellink openen (bv. via
+Classroom of mail):
 
-- Met de **koppellink van een klas** staat de Chromebook meteen in die klas.
-- Met de **koppellink zonder klas** (bij *Dit toestel*) kiest de leerling eerst zijn klas.
+- Met de **koppellink van een klas** staat de klas al ingevuld. De leerling typt enkel zijn
+  voornaam en kiest een icoontje.
+- Met de **koppellink zonder klas** (bij *Dit toestel*) kiest de leerling zijn klas uit een lijst.
 
-De leerling kiest daarna zijn profiel uit de lijst van zijn klas, of maakt een nieuw
-profiel. Werkt hij morgen op een andere Chromebook, dan kiest hij daar gewoon dezelfde
-naam: de sterren komen mee uit de sheet.
-
-## Geheime code per leerling
-
-Bij een nieuw profiel kiest de leerling een geheime code van 4 cijfers. Die code is nodig om
-het profiel te openen, op elke Chromebook. De code staat **niet** in de sheet en **niet** op
-de toestellen: het script bewaart ze versleuteld (gehasht) in zijn eigen scripteigenschappen
-en controleert ze zelf. Na 5 foute codes moet je 5 minuten wachten.
-
-Code vergeten? Leerkrachtendeel → **Voortgang** → **Code wissen** bij die leerling. Hij wordt
-op elk toestel afgemeld en kiest bij het volgende openen een nieuwe code. De sterren blijven.
+Klik op **Beginnen** en klaar. Vanaf dan opent de app meteen met de naam van de leerling.
+Zonder internet werkt alles gewoon verder: de resultaten gaan door zodra er weer verbinding is.
 
 ## 7. Beheer en overzicht
 
 In het leerkrachtendeel:
 
 - **Klassen**: toevoegen, hernoemen, verwijderen, alle lessen vrijgeven, koppellink.
-- **Voortgang**: kies een klas en zie per leerling de sterren per les. Met **Reset** en
-  **Verwijder** pas je een leerling aan op alle toestellen tegelijk.
+- **Voortgang**: kies een klas en zie per leerling de sterren per les. Met **Hernoem**
+  verbeter je een naam, met **Reset** wis je de sterren. Met **Verwijder** haal je de
+  leerling uit de sheet: op zijn Chromebook vult hij dan opnieuw naam en klas in (handig
+  als hij de verkeerde klas koos).
 - **Dit toestel**: naam, *Nu versturen*, koppellink zonder klas, *Ontkoppelen*.
 
 In Drive zie je dezelfde gegevens in de tabbladen **Klassen**, **Leerlingen** en
 **Voortgang**. Pas de gegevens liefst in de app aan, niet in de sheet zelf.
 
-Een Chromebook stuurt zijn gegevens telkens als een leerling een les afrondt of een profiel
-maakt. Zonder internet onthoudt hij dat en stuurt hij het later.
+Een Chromebook stuurt de resultaten telkens als de leerling een les afrondt. Zonder internet onthoudt hij dat en stuurt hij het later.
 
 ## 8. Opnieuw beginnen
 
 Leerkrachtendeel → **Opnieuw beginnen** → **Google Sheet volledig wissen** → typ `WISSEN`.
-Alle klassen, profielen en sterren verdwijnen uit de sheet. Het script, de URL en de
+Alle klassen, leerlingen en sterren verdwijnen uit de sheet. Het script, de URL en de
 koppelingen blijven werken. Elke Chromebook merkt het bij de volgende verbinding en begint
 vanzelf als nieuw. Daarna maak je je klassen opnieuw aan.
 
@@ -110,11 +102,12 @@ vanzelf als nieuw. Daarna maak je je klassen opnieuw aan.
    Zo blijft de URL dezelfde en hoef je de Chromebooks niet opnieuw te koppelen.
    (Kies dus niet "Nieuwe implementatie": dat geeft een nieuwe URL.)
 
-## Van versie 3 naar 4 (geheime codes)
+## Van versie 4 naar 5 (geen codes meer)
 
 Volg *Het script bijwerken* hierboven: zelfde sheet, zelfde URL, kies **Nieuwe versie**.
-Je klassen en sterren blijven. Bestaande profielen hebben nog geen code: de leerling kiest
-er een de eerstvolgende keer dat hij zijn profiel opent.
+Je klassen en sterren blijven. Leerlingen die nu al op hun Chromebook aangemeld zijn,
+werken gewoon verder. Op een Chromebook zonder leerling vult de leerling één keer naam en
+klas in. Staat iemand daardoor dubbel in de lijst, verwijder dan de oude regel.
 
 ## Van versie 2 naar 3
 

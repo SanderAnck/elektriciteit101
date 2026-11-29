@@ -1,26 +1,25 @@
 // Central storage in a Google Sheet through a small Apps Script web app
-// (see google/Code.gs and google/KOPPELING.md, script version 3).
+// (see google/Code.gs and google/KOPPELING.md, script version 5).
 //
-// When a device is connected, the sheet is the truth: classes, profiles and
-// progress live there. The device only keeps a temporary copy of the pupil who
-// is working on it, plus results that could not be sent yet.
-// No Google login on the Chromebooks: they only know the web app address and
-// the device code (both come with the koppellink).
+// Every pupil has an own Chromebook. The pupil chooses the class and types a
+// name once; after that the results go to the sheet by themselves, per class.
+// No login and no codes for pupils: the Chromebook only knows the web app
+// address and the device code (both come with the koppellink).
 
 import { db } from './db.js';
 import { getSettings, saveSettings } from './store.js';
 import { LESSONS } from './lessons/lessons.js';
 
-export const MIN_VERSION = 4;
+export const MIN_VERSION = 5;
 
-/** Connected = linked to a version 3 script (older links are ignored). */
+/** Connected = linked to the Google script. */
 export const isConnected = (s) => Boolean(s.cloudUrl && s.cloudCode && s.cloudEpoch);
 
 export function checkUrl(url) {
   return /^https:\/\/script\.google(usercontent)?\.com\//.test(url);
 }
 
-const OLD_SCRIPT = 'Je Google-script is een oudere versie. Plak de nieuwe code uit google/Code.gs in een nieuwe sheet en implementeer die (zie de handleiding).';
+const OLD_SCRIPT = 'Je Google-script is een oudere versie. Plak de nieuwe code uit google/Code.gs in Apps Script en kies Implementeren > Implementaties beheren > Nieuwe versie (zie de handleiding).';
 
 async function rawPost(url, body) {
   // text/plain avoids a CORS preflight, which Apps Script does not answer.
@@ -30,7 +29,7 @@ async function rawPost(url, body) {
   } catch {
     // Google answers without CORS headers when it wants a login: the web app is not open to everyone.
     throw new Error(navigator.onLine
-      ? 'Google gaf geen toegang. Controleer bij Implementeren: "Uitvoeren als: Ik" en "Wie heeft toegang: Iedereen" (niet "Iedereen met een Google-account"). Open het adres ook eens in een nieuw tabblad: je moet "Het Stroomkringen-script (versie 3) werkt" zien.'
+      ? 'Google gaf geen toegang. Controleer bij Implementeren: "Uitvoeren als: Ik" en "Wie heeft toegang: Iedereen" (niet "Iedereen met een Google-account"). Open het adres ook eens in een nieuw tabblad: je moet "Het Stroomkringen-script (versie 5) werkt" zien.'
       : 'Geen internetverbinding.');
   }
   if (!res.ok) throw new Error(`De server antwoordde niet (${res.status}).`);
@@ -78,8 +77,7 @@ async function ask(action, extra = {}) {
   if (!data.ok) {
     const err = new Error(data.error || 'Er ging iets mis.');
     err.gone = Boolean(data.gone);
-    err.wrongPin = Boolean(data.wrongPin);
-    err.needLogin = Boolean(data.needLogin);
+    err.klasGone = Boolean(data.klasGone);
     throw err;
   }
   return data;
@@ -93,88 +91,86 @@ export async function testConnection(url, code) {
   return res;
 }
 
+/** The pupil of this Chromebook (one per device). */
+async function me() {
+  const s = await getSettings();
+  return s.currentProfile ? (await db.get('profiles', s.currentProfile)) || null : null;
+}
+
+/** Profiles from before version 5 carry a token: they are already in the sheet. */
+const registered = (p) => Boolean(p && (p.registered || p.token));
+
+/** Connected but the pupil has no class (or no name) yet: show the welcome screen. */
+export const needsSetup = (profile, s) => !profile || (isConnected(s) && !profile.klasId);
+
 /**
- * Link this device to the sheet. Local pupil data is removed: the device
- * starts as new. With klasId the device is set to that class at once.
+ * Link this device to the sheet. The pupil on this device and the stars go
+ * along to the sheet. With klasId the pupil is placed in that class at once.
  */
 export async function connect({ url, code, deviceName, klasId = null }) {
   const res = await testConnection(url, code);
   const s = await getSettings();
   const same = s.cloudUrl === url && s.cloudCode === code && s.cloudEpoch === res.epoch;
-  if (!same) await wipeLocalData();
+  if (!same) {
+    // A new sheet: keep the pupil of this device and send everything again.
+    const p = await me();
+    for (const o of await db.getAll('profiles')) if (o.id !== p?.id) await removeLocalProfile(o.id);
+    if (p) {
+      const { token, ...rest } = p;
+      await db.put('profiles', { ...rest, klasId: null, registered: false });
+      for (const r of await db.getAll('progress')) if (r.profileId === p.id && r.done) await db.put('progress', { ...r, pending: true });
+    }
+  }
   await saveSettings({
-    cloudUrl: url, cloudCode: code, cloudEpoch: res.epoch, deviceName: deviceName || s.deviceName || 'Toestel',
-    ...(same ? {} : { cloudKlas: null, currentProfile: null, cloudOps: [], cloudDirty: false, cloudLastSync: null }),
+    cloudUrl: url, cloudCode: code, cloudEpoch: res.epoch, deviceName: deviceName || s.deviceName || 'Chromebook',
+    ...(same ? {} : { cloudKlas: null, cloudOps: [], cloudDirty: true, cloudLastSync: null }),
     cloudError: null,
   });
-  if (klasId) {
+  const p = await me();
+  if (klasId && !p?.klasId) {
     const klas = (await listClasses()).find((c) => c.id === klasId);
-    if (klas && (await getSettings()).cloudKlas?.id !== klas.id) await chooseClass(klas);
+    if (klas) {
+      await saveSettings({ cloudKlas: klasInfo(klas) });
+      if (p) await db.put('profiles', { ...p, klasId: klas.id, registered: false });
+    }
   }
+  if (p) syncNow();
 }
 
-/** Unlink this device and remove all pupil data from it. */
+/** Unlink this device. The pupil and the stars stay here; in the sheet everything stays too. */
 export async function disconnect() {
-  await wipeLocalData();
-  await saveSettings({ cloudUrl: '', cloudCode: '', cloudEpoch: null, cloudKlas: null, currentProfile: null, cloudOps: [], cloudDirty: false, cloudLastSync: null, cloudError: null });
+  const p = await me();
+  if (p) await db.put('profiles', { ...p, registered: false, token: undefined });
+  await saveSettings({ cloudUrl: '', cloudCode: '', cloudEpoch: null, cloudKlas: null, cloudOps: [], cloudDirty: false, cloudLastSync: null, cloudError: null });
   teacherCode = null;
 }
 
-// ---------- Classes and profiles ----------
+const klasInfo = (k) => ({ id: k.id, name: k.name, unlockAll: Boolean(k.unlockAll) });
+
+// ---------- Class and pupil ----------
 
 export async function listClasses() {
   return (await ask('classes')).classes || [];
 }
 
-/** This device now works for this class. */
-export async function chooseClass(klas) {
+/** The welcome screen: name, icon and (when connected) the class. Made once per Chromebook. */
+export async function setupPupil({ name, icon, klas = null }) {
+  if (klas) await saveSettings({ cloudKlas: klasInfo(klas) });
   const s = await getSettings();
-  if (s.cloudDirty) await syncNow();
-  for (const p of await db.getAll('profiles')) await removeLocalProfile(p.id);
-  await saveSettings({ cloudKlas: klas ? { id: klas.id, name: klas.name, unlockAll: Boolean(klas.unlockAll) } : null, currentProfile: null });
-}
-
-/** Profiles of the class of this device, from the sheet. */
-export async function listClassProfiles() {
-  const s = await getSettings();
-  if (!s.cloudKlas) return [];
-  if (s.cloudDirty) await syncNow();
-  const res = await ask('profiles', { klasId: s.cloudKlas.id });
-  if (!res.klas) {
-    await saveSettings({ cloudKlas: null, currentProfile: null });
-    throw new Error('Deze klas bestaat niet meer. Kies je klas opnieuw.');
+  const p = await me();
+  const clean = name.trim().slice(0, 20);
+  if (p) {
+    await db.put('profiles', { ...p, name: clean, icon, klasId: s.cloudKlas?.id || p.klasId || null, registered: false });
+  } else {
+    const id = `u${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
+    await db.put('profiles', { id, name: clean, icon, klasId: s.cloudKlas?.id || null, createdAt: new Date().toISOString() });
+    await saveSettings({ currentProfile: id });
   }
-  await saveSettings({ cloudKlas: res.klas });
-  return res.pupils || [];
-}
-
-/**
- * Work as this pupil on this device: check the secret code in the sheet and
- * fetch the profile and its progress. The code itself is never stored here;
- * the device only keeps a token that stops working when the teacher wipes the code.
- */
-export async function openRemoteProfile(id, pin) {
-  const res = await ask('login', { id, pin });
-  await useProfile(res);
-  return res.pupil;
-}
-
-/** A new profile in the class of this device, made directly in the sheet. */
-export async function createRemoteProfile({ name, icon, pin }) {
-  const s = await getSettings();
-  if (!s.cloudKlas) throw new Error('Kies eerst je klas.');
-  const res = await ask('create', { klasId: s.cloudKlas.id, name, icon, pin, deviceName: s.deviceName || 'Toestel' });
-  await useProfile(res);
-  return res.pupil;
-}
-
-async function useProfile(res) {
-  const p = res.pupil;
-  const existing = await db.get('profiles', p.id);
-  await db.put('profiles', { ...(existing || { createdAt: new Date().toISOString() }), id: p.id, name: p.name, icon: p.icon, klasId: p.klasId, token: res.token });
-  await replaceProgress(p.id, res.progress || []);
-  await saveSettings({ currentProfile: p.id });
-  pruneOthers();
+  if (isConnected(s)) {
+    await saveSettings({ cloudDirty: true });
+    syncNow();
+  }
+  return me();
 }
 
 /** Make the local copy equal to the sheet, but keep results that were not sent yet. */
@@ -196,14 +192,19 @@ async function replaceProgress(profileId, rows) {
   return changedAny;
 }
 
-/** Only the pupil who works on this device stays here, once everything is sent. */
+/** Profiles from older versions that are not the pupil of this device go away once sent. */
 async function pruneOthers() {
   const s = await getSettings();
   if (!isConnected(s) || s.cloudDirty) return;
-  const pending = new Set((await db.getAll('progress')).filter((r) => r.pending).map((r) => r.profileId));
-  for (const p of await db.getAll('profiles')) {
-    if (p.id !== s.currentProfile && !pending.has(p.id)) await removeLocalProfile(p.id);
-  }
+  for (const p of await db.getAll('profiles')) if (p.id !== s.currentProfile) await removeLocalProfile(p.id);
+}
+
+/** The class is gone before the pupil was in the sheet: choose the class again, keep the stars. */
+async function classMissing() {
+  const p = await me();
+  if (p) await db.put('profiles', { ...p, klasId: null, registered: false });
+  await saveSettings({ cloudKlas: null });
+  emit('reset', { reason: 'class' });
 }
 
 // ---------- Sending ----------
@@ -219,14 +220,26 @@ export function syncNow() {
 async function doSync() {
   const s = await getSettings();
   if (!isConnected(s)) return false;
-  const profiles = await db.getAll('profiles');
-  const all = await db.getAll('progress');
-  const pending = all.filter((r) => r.done && r.pending);
-  const title = (id) => LESSONS.find((l) => l.id === id)?.title || '';
-  const ops = s.cloudOps || [];
   try {
+    // First time: put the pupil in the sheet (in the chosen class).
+    const pupil = await me();
+    if (pupil?.klasId && !registered(pupil)) {
+      try {
+        await ask('register', { id: pupil.id, klasId: pupil.klasId, name: pupil.name, icon: pupil.icon, deviceName: s.deviceName || 'Chromebook' });
+      } catch (err) {
+        if (err.klasGone) { await classMissing(); return false; }
+        throw err;
+      }
+      const now = await db.get('profiles', pupil.id);
+      if (now && now.name === pupil.name && now.icon === pupil.icon && now.klasId === pupil.klasId) await db.put('profiles', { ...now, registered: true });
+    }
+    const profiles = (await db.getAll('profiles')).filter(registered);
+    const known = new Set(profiles.map((p) => p.id));
+    const pending = (await db.getAll('progress')).filter((r) => r.done && r.pending && known.has(r.profileId));
+    const title = (id) => LESSONS.find((l) => l.id === id)?.title || '';
+    const ops = s.cloudOps || [];
     const res = await ask('sync', {
-      deviceName: s.deviceName || 'Toestel',
+      deviceName: s.deviceName || 'Chromebook',
       klasId: s.cloudKlas?.id || undefined,
       ops,
       pupils: profiles.map((p) => ({ id: p.id })),
@@ -238,12 +251,14 @@ async function doSync() {
       if (now && now.doneAt === r.doneAt) await db.put('progress', { ...now, pending: false });
     }
     const after = await getSettings();
-    await saveSettings({ cloudOps: (after.cloudOps || []).slice(ops.length), cloudDirty: (after.cloudOps || []).length > ops.length || (await db.getAll('progress')).some((r) => r.pending), cloudLastSync: new Date().toISOString(), cloudError: null });
+    const mine = await me();
+    const waiting = (await db.getAll('progress')).some((r) => r.pending) || Boolean(mine?.klasId && !registered(mine));
+    await saveSettings({ cloudOps: (after.cloudOps || []).slice(ops.length), cloudDirty: (after.cloudOps || []).length > ops.length || waiting, cloudLastSync: new Date().toISOString(), cloudError: null });
     if (res.klas === null && s.cloudKlas) {
       await startOver(null, 'class');
       return true;
     }
-    if (res.klas) await saveSettings({ cloudKlas: res.klas });
+    if (res.klas) await saveSettings({ cloudKlas: klasInfo(res.klas) });
     for (const id of res.gone || []) {
       await removeLocalProfile(id);
       if ((await getSettings()).currentProfile === id) {
@@ -266,14 +281,7 @@ let timer = null;
 export async function scheduleSync(change = null, delay = 1500) {
   const s = await getSettings();
   if (!isConnected(s)) return;
-  let ops = [];
-  if (change?.op === 'create') {
-    const p = change.profile;
-    ops = [{ op: 'create', profileId: p.id, klasId: p.klasId, name: p.name, icon: p.icon }];
-    delay = 0;
-  } else if (change?.op) {
-    ops = (change.profileIds || []).map((profileId) => ({ op: change.op, profileId }));
-  }
+  const ops = change?.op ? (change.profileIds || []).map((profileId) => ({ op: change.op, profileId })) : [];
   await saveSettings({ cloudDirty: true, cloudOps: [...(s.cloudOps || []), ...ops] });
   clearTimeout(timer);
   timer = setTimeout(() => syncNow(), delay);
@@ -289,24 +297,10 @@ export function startAutoSync() {
 
 let lastPull = 0;
 
-/** Fetch the class settings again (the teacher may have opened or locked the lessons). Returns true when they changed. */
-async function refreshKlas() {
-  const s = await getSettings();
-  if (!s.cloudKlas) return false;
-  const k = (await listClasses()).find((c) => c.id === s.cloudKlas.id);
-  if (!k) {
-    await startOver(null, 'class');
-    return true;
-  }
-  const klas = { id: k.id, name: k.name, unlockAll: Boolean(k.unlockAll) };
-  if (klas.name === s.cloudKlas.name && klas.unlockAll === Boolean(s.cloudKlas.unlockAll)) return false;
-  await saveSettings({ cloudKlas: klas });
-  return true;
-}
-
 /**
- * Bring the local copy of this pupil up to date with the sheet (work on other
- * devices, resets by the teacher). Returns true when something changed.
+ * Bring the local copy of this pupil up to date with the sheet: class
+ * settings (lessons opened or locked by the teacher), a new name, resets.
+ * Returns true when something changed.
  */
 export async function pullProgress(profileId, { force = false } = {}) {
   const s = await getSettings();
@@ -314,21 +308,38 @@ export async function pullProgress(profileId, { force = false } = {}) {
   if (!force && Date.now() - lastPull < 5000) return false;
   lastPull = Date.now();
   try {
-    const klasChanged = await refreshKlas();
-    if (!(await getSettings()).cloudKlas) return true; // class removed
-    if (s.cloudDirty) await syncNow();
+    let p = await db.get('profiles', profileId);
+    if (!p?.klasId) return false;
+    if (s.cloudDirty || !registered(p)) await syncNow();
     if ((await getSettings()).currentProfile !== profileId) return true; // removed by the sync
-    if ((await getSettings()).cloudDirty) return klasChanged;
-    const res = await ask('profile', { id: profileId, token: (await db.get('profiles', profileId))?.token });
-    const klasId = (await getSettings()).cloudKlas?.id;
-    if (klasId && res.pupil.klasId !== klasId) throw Object.assign(new Error('Andere klas'), { gone: true });
-    return (await replaceProgress(profileId, res.progress || [])) || klasChanged;
+    p = await db.get('profiles', profileId);
+    if (!p?.klasId) return true; // class missing: choose again
+    if (!registered(p)) return false; // still offline
+    const res = await ask('profile', { id: profileId });
+    if (!res.klas) {
+      await startOver(null, 'class');
+      return true;
+    }
+    let changed = false;
+    const cur = (await getSettings()).cloudKlas;
+    const klas = klasInfo(res.klas);
+    if (!cur || cur.id !== klas.id || cur.name !== klas.name || cur.unlockAll !== klas.unlockAll) {
+      await saveSettings({ cloudKlas: klas });
+      changed = true;
+    }
+    const now = await db.get('profiles', profileId);
+    if (now && (now.name !== res.pupil.name || now.klasId !== res.pupil.klasId)) {
+      // Renamed or moved by the teacher.
+      await db.put('profiles', { ...now, name: res.pupil.name, klasId: res.pupil.klasId });
+      changed = true;
+    }
+    return (await replaceProgress(profileId, res.progress || [])) || changed;
   } catch (err) {
     if (err instanceof ResetError) return true;
-    if (err.gone || err.needLogin) {
+    if (err.gone) {
       await removeLocalProfile(profileId);
       await saveSettings({ currentProfile: null });
-      emit('gone', { id: profileId, reason: err.needLogin ? 'login' : 'gone' });
+      emit('gone', { id: profileId });
       return true;
     }
     return false;
@@ -368,7 +379,7 @@ export async function teacherLogin(code) {
   return res;
 }
 
-/** Teacher actions: overview, addClass, updateClass, deleteClass, resetPupil, deletePupil, wipe. */
+/** Teacher actions: overview, addClass, updateClass, deleteClass, renamePupil, resetPupil, deletePupil, wipe. */
 export async function teacher(action, extra = {}) {
   const s = await getSettings();
   if (!teacherCode) throw new Error('Log eerst in met de leerkrachtcode.');

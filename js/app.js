@@ -3,7 +3,7 @@
 import { views } from './views.js';
 import { requestPersistentStorage } from './db.js';
 import { getSettings, saveSettings, currentProfile, getProgress, setChangeHook, isUnlocked } from './store.js';
-import { scheduleSync, startAutoSync, pullProgress } from './cloud.js';
+import { scheduleSync, startAutoSync, pullProgress, needsSetup } from './cloud.js';
 import { showToast, modal, hideTip } from './ui.js';
 import { setSoundEnabled, setBuzzer } from './sound.js';
 
@@ -23,7 +23,7 @@ async function render() {
   let { name, param } = parseRoute();
   const settings = await getSettings();
   const profile = await currentProfile();
-  if (views[name].needsProfile && !profile) {
+  if (views[name].needsProfile && needsSetup(profile, settings)) {
     history.replaceState(null, '', '#/profielen');
     name = 'profielen';
   }
@@ -143,16 +143,16 @@ const refreshOverview = () => {
 setInterval(refreshOverview, 30000);
 document.addEventListener('visibilitychange', refreshOverview);
 
-// The sheet decides: after a wipe, a removed class or a removed profile this device follows.
+// The sheet decides: after a wipe, a removed class or a removed pupil this Chromebook follows.
 window.addEventListener('stroomkringen:reset', (e) => {
   const onTeacher = parseRoute().name === 'leerkracht';
-  if (!onTeacher) showToast(e.detail?.reason === 'class' ? 'Deze klas bestaat niet meer. Kies je klas opnieuw.' : 'Alles is gewist door de leerkracht. Je begint opnieuw.');
+  if (!onTeacher) showToast(e.detail?.reason === 'class' ? 'Je klas bestaat niet meer. Kies je klas opnieuw.' : 'Alles is gewist door de leerkracht. Je begint opnieuw.');
   if (onTeacher) return;
   history.replaceState(null, '', '#/start');
   render();
 });
 window.addEventListener('stroomkringen:gone', (e) => {
-  showToast(e.detail?.reason === 'login' ? 'Je code is gewist of gewijzigd. Kies je profiel en geef je code in.' : 'Dit profiel bestaat niet meer. Kies je profiel opnieuw.');
+  showToast('Je leerkracht heeft je uit de lijst gehaald. Vul je naam opnieuw in.');
   if (parseRoute().name !== 'leerkracht') render();
 });
 

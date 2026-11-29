@@ -3,7 +3,7 @@
 import { esc, modal, confirmModal, promptModal, showToast, downloadJson, pickJsonFile, slug } from './ui.js';
 import { db } from './db.js';
 import {
-  getSettings, saveSettings, listProfiles, createProfile, deleteProfile, getProgress, saveLessonResult, resetProgress,
+  getSettings, saveSettings, listProfiles, renameProfile, deleteProfile, getProgress, saveLessonResult, resetProgress,
   isUnlocked, allOpen, totals, getDraft, saveDraft, deleteDraft, listCircuits, saveCircuit, PROFILE_ICONS, reloadSettings,
 } from './store.js';
 import { LESSONS, BLOCKS, lessonById } from './lessons/lessons.js';
@@ -15,7 +15,7 @@ import { explainHtml } from './circuit/explain.js';
 import { sanitize, emptyCircuit, clone } from './circuit/model.js';
 import { playSuccess, playOops, playClick } from './sound.js';
 import {
-  isConnected, connect, disconnect, syncNow, linkFor, parseLink, listClasses, chooseClass, listClassProfiles, openRemoteProfile, createRemoteProfile,
+  isConnected, needsSetup, setupPupil, connect, disconnect, syncNow, linkFor, parseLink, listClasses,
   teacherLogin, teacherLoggedIn, teacherLogout, teacher,
 } from './cloud.js';
 
@@ -27,172 +27,83 @@ const go = (hash) => {
 const starsHtml = (n, max = 3) =>
   `<span class="stars" aria-label="${n} van ${max} sterren">${Array.from({ length: max }, (_, i) => `<span class="star${i < n ? ' is-on' : ''}">★</span>`).join('')}</span>`;
 
-// ---------- Profiles ----------
+// ---------- Welcome: who are you (once per Chromebook) ----------
 
-const PIN_FIELD = (label) => `<label class="field"><span class="field__label">${esc(label)}</span>
-  <input class="input input--pin" data-pin type="password" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off" placeholder="••••"></label>`;
-const readPin = (w) => {
-  const v = w.querySelector('[data-pin]').value.trim();
-  return /^\d{4}$/.test(v) ? v : null;
-};
+const iconPickHtml = (icon) => `<div class="icon-pick">${PROFILE_ICONS.map((i) => `<button type="button" class="icon-pick__btn${i === icon ? ' is-on' : ''}" data-icon="${i}">${i}</button>`).join('')}</div>`;
 
-/** Ask the secret code of a profile. */
-function pinDialog(p, isNew) {
-  return modal({
-    title: `${p.icon || ''} ${p.name}`.trim(),
-    body: `${isNew ? '<p>Je hebt nog geen geheime code. Kies er nu een van 4 cijfers en onthoud die goed.</p>' : ''}
-      ${PIN_FIELD(isNew ? 'Kies je geheime code' : 'Geef je geheime code')}
-      <p class="field__error" hidden>Een code heeft 4 cijfers.</p>`,
-    actions: [
-      { label: 'Annuleren', value: null, kind: 'ghost' },
-      { label: 'Open', kind: 'primary', value: (w) => readPin(w) || (w.querySelector('.field__error').hidden = false, undefined) },
-    ],
+function wireIconPick(root, onPick) {
+  root.querySelector('.icon-pick').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-icon]');
+    if (!b) return;
+    onPick(b.dataset.icon);
+    root.querySelectorAll('.icon-pick__btn').forEach((x) => x.classList.toggle('is-on', x === b));
   });
 }
 
-async function newProfileDialog({ withPin = false } = {}) {
-  let icon = PROFILE_ICONS[Math.floor(Math.random() * PROFILE_ICONS.length)];
-  const res = await modal({
-    title: 'Nieuw profiel',
-    body: `<label class="field"><span class="field__label">Je voornaam of bijnaam</span>
-        <input class="input" maxlength="20" autocomplete="off" placeholder="bv. Lotte"></label>
-      <div class="field__label">Kies een icoontje</div>
-      <div class="icon-pick">${PROFILE_ICONS.map((i) => `<button type="button" class="icon-pick__btn${i === icon ? ' is-on' : ''}" data-icon="${i}">${i}</button>`).join('')}</div>
-      ${withPin ? `${PIN_FIELD('Kies een geheime code van 4 cijfers')}<p class="muted small">Zo kan niemand anders je profiel openen. Vergeten? Je leerkracht kan de code wissen.</p>` : ''}
-      <p class="field__error" hidden>Vul een naam in.</p>`,
-    actions: [
-      { label: 'Annuleren', value: null, kind: 'ghost' },
-      {
-        label: 'Maak profiel', kind: 'primary',
-        value: (w) => {
-          const name = w.querySelector('input').value.trim();
-          const err = w.querySelector('.field__error');
-          if (!name) { err.textContent = 'Vul een naam in.'; err.hidden = false; return undefined; }
-          const pin = withPin ? readPin(w) : null;
-          if (withPin && !pin) { err.textContent = 'Kies een code van 4 cijfers.'; err.hidden = false; return undefined; }
-          return { name, icon, pin };
-        },
-      },
-    ],
-    onMount: (w) => {
-      w.querySelector('.icon-pick').addEventListener('click', (e) => {
-        const b = e.target.closest('[data-icon]');
-        if (!b) return;
-        icon = b.dataset.icon;
-        w.querySelectorAll('.icon-pick__btn').forEach((x) => x.classList.toggle('is-on', x === b));
-      });
-    },
-  });
-  if (!res) return null;
-  if (!withPin) return createProfile(res.name, res.icon);
-  try {
-    return await createRemoteProfile(res);
-  } catch (err) {
-    showToast(err.message || 'Geen verbinding.');
-    return null;
-  }
-}
-
-async function profilePicker(page, ctx, { title = 'Wie ben jij?' } = {}) {
-  if (isConnected(ctx.settings)) return classPicker(page, ctx, { title });
-  const profiles = await listProfiles();
+/**
+ * Every pupil has an own Chromebook: type your name once (and, when the
+ * Chromebook is linked to the Google Sheet, choose your class). No login.
+ */
+async function setupScreen(page, ctx) {
+  const s = ctx.settings;
+  const me = ctx.profile;
+  if (!needsSetup(me, s)) return go('#/start');
+  const connected = isConnected(s);
+  const preset = connected ? s.cloudKlas : null;
+  let icon = me?.icon || PROFILE_ICONS[Math.floor(Math.random() * PROFILE_ICONS.length)];
+  let classes = null;
   page.innerHTML = `
     <div class="center-page">
-      <h1 class="hero-title">${esc(title)}</h1>
-      <p class="hero-sub">Kies je profiel, zo bewaar je je eigen sterren en schakelingen.</p>
-      <div class="profiles">
-        ${profiles.map((p) => profileTile(p, ctx.profile?.id === p.id)).join('')}
-        <button type="button" class="profile-tile profile-tile--new" data-new><span class="profile-tile__icon">＋</span><span class="profile-tile__name">Nieuw profiel</span></button>
-      </div>
+      <h1 class="hero-title">Welkom bij Stroomkringen!</h1>
+      <p class="hero-sub">${me ? 'Kies je klas, dan kan je verder.' : 'Vertel eerst wie je bent. Dat doe je maar één keer op deze Chromebook.'}</p>
+      <form class="card setup-card" data-setup novalidate>
+        <label class="field"><span class="field__label">Je voornaam</span>
+          <input class="input" name="name" maxlength="20" autocomplete="off" placeholder="bv. Lotte" value="${esc(me?.name || '')}"></label>
+        <div class="field__label">Kies een icoontje</div>
+        ${iconPickHtml(icon)}
+        ${connected ? `<div class="field setup-klas"><span class="field__label">Je klas</span><div data-klas-box>${preset ? `<p class="setup-klas__name">🏫 ${esc(preset.name)}</p>` : '<p class="muted">Klassen ophalen…</p>'}</div></div>` : ''}
+        <p class="field__error" hidden></p>
+        <button type="submit" class="btn btn--primary btn--big">Beginnen</button>
+      </form>
     </div>`;
-  page.querySelector('.profiles').addEventListener('click', async (e) => {
-    const b = e.target.closest('button');
-    if (!b) return;
-    if (b.dataset.new !== undefined) {
-      const p = await newProfileDialog();
-      if (p) go('#/start');
+  const form = page.querySelector('[data-setup]');
+  const err = form.querySelector('.field__error');
+  const box = form.querySelector('[data-klas-box]');
+  wireIconPick(form, (i) => { icon = i; });
+  form.addEventListener('input', () => { err.hidden = true; });
+  if (!me) form.name.focus();
+
+  const loadClasses = async () => {
+    box.innerHTML = '<p class="muted">Klassen ophalen…</p>';
+    try {
+      classes = await listClasses();
+    } catch (e) {
+      box.innerHTML = `<p class="feedback feedback--bad">${esc(e.message || 'Geen verbinding.')}</p><button type="button" class="btn btn--small" data-retry>Opnieuw proberen</button>`;
+      box.querySelector('[data-retry]').onclick = loadClasses;
       return;
     }
-    await saveSettings({ currentProfile: b.dataset.id });
+    box.innerHTML = classes.length
+      ? `<select class="input" name="klas"><option value="">Kies je klas…</option>${classes.map((c) => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}</select>`
+      : '<p class="muted">Je leerkracht heeft nog geen klassen gemaakt.</p>';
+  };
+  if (connected && !preset) loadClasses();
+
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const name = form.name.value.trim();
+    const fail = (t) => { err.textContent = t; err.hidden = false; };
+    if (!name) return fail('Vul je voornaam in.');
+    let klas = null;
+    if (connected && !preset) {
+      klas = classes?.find((c) => c.id === form.klas?.value);
+      if (!klas) return fail('Kies je klas.');
+    }
+    form.querySelector('[type="submit"]').disabled = true;
+    await setupPupil({ name, icon, klas });
     playClick();
+    showToast(`Hoi ${name}!`);
     go('#/start');
   });
-}
-
-const profileTile = (p, current = false, meta = '') => `<button type="button" class="profile-tile${current ? ' is-current' : ''}" data-id="${esc(p.id)}">
-  <span class="profile-tile__icon">${esc(p.icon)}</span><span class="profile-tile__name">${esc(p.name)}</span>${meta ? `<span class="profile-tile__meta">${meta}</span>` : ''}</button>`;
-
-/** Connected device: first the class, then a profile of that class (both from the sheet). */
-async function classPicker(page, ctx, { title }) {
-  const klas = ctx.settings.cloudKlas;
-  page.innerHTML = `<div class="center-page"><h1 class="hero-title">${esc(klas ? title : 'In welke klas zit je?')}</h1>
-    <p class="hero-sub">${klas ? `Klas <b>${esc(klas.name)}</b> · kies je profiel.` : 'Kies je klas.'}</p>
-    <div class="profiles"><p class="muted">Even ophalen…</p></div>
-    ${klas ? '<button type="button" class="btn btn--ghost find-profile" data-other-class>Andere klas kiezen</button>' : ''}</div>`;
-  const list = page.querySelector('.profiles');
-  page.querySelector('[data-other-class]')?.addEventListener('click', async () => {
-    await chooseClass(null);
-    go('#/profielen');
-  });
-  const offline = (err, extra = '') => {
-    list.innerHTML = `<p class="feedback feedback--bad">${esc(err.message || 'Geen verbinding.')}</p>${extra}
-      <button type="button" class="btn" data-retry>Opnieuw proberen</button>`;
-    list.querySelector('[data-retry]').onclick = () => go(location.hash);
-  };
-
-  if (!klas) {
-    let classes;
-    try { classes = await listClasses(); } catch (err) { return offline(err); }
-    list.innerHTML = classes.length
-      ? classes.map((c) => `<button type="button" class="profile-tile profile-tile--class" data-klas="${esc(c.id)}">
-          <span class="profile-tile__icon">🏫</span><span class="profile-tile__name">${esc(c.name)}</span></button>`).join('')
-      : '<p class="muted">Je leerkracht heeft nog geen klassen gemaakt. Dat kan in het leerkrachtendeel.</p>';
-    list.onclick = async (e) => {
-      const b = e.target.closest('[data-klas]');
-      if (!b) return;
-      playClick();
-      await chooseClass(classes.find((c) => c.id === b.dataset.klas));
-      go('#/profielen');
-    };
-    return;
-  }
-
-  let pupils;
-  try {
-    pupils = await listClassProfiles();
-  } catch (err) {
-    if (!(await getSettings()).cloudKlas) return go('#/profielen');
-    // Offline: only the pupil who is logged in on this device can go on.
-    const me = ctx.profile;
-    offline(err, me ? `<p class="muted">Zonder verbinding kan je verder als:</p><div class="profiles">${profileTile(me, true)}</div>` : '');
-    list.onclick = (e) => { if (e.target.closest('[data-id]')) go('#/start'); };
-    return;
-  }
-  pupils.sort((a, b) => String(a.name).localeCompare(String(b.name), 'nl'));
-  list.innerHTML = `${pupils.map((p) => profileTile(p, ctx.profile?.id === p.id, `★ ${Number(p.stars) || 0}`)).join('')}
-    <button type="button" class="profile-tile profile-tile--new" data-new><span class="profile-tile__icon">＋</span><span class="profile-tile__name">Nieuw profiel</span></button>`;
-  list.onclick = async (e) => {
-    const b = e.target.closest('button');
-    if (!b) return;
-    if (b.dataset.new !== undefined) {
-      const p = await newProfileDialog({ withPin: true });
-      if (p) go('#/start');
-      return;
-    }
-    playClick();
-    const who = pupils.find((x) => x.id === b.dataset.id);
-    const pin = await pinDialog(who, !who.hasPin);
-    if (!pin) return;
-    b.disabled = true;
-    try {
-      const p = await openRemoteProfile(b.dataset.id, pin);
-      showToast(`Hoi ${p.name}!`);
-      go('#/start');
-    } catch (err) {
-      b.disabled = false;
-      showToast(err.message || 'Ophalen lukte niet.');
-    }
-  };
 }
 
 // ---------- Start ----------
@@ -201,12 +112,12 @@ const start = {
   title: 'Start',
   nav: 'start',
   async mount(page, ctx) {
-    if (!ctx.profile) return profilePicker(page, ctx, { title: 'Welkom bij Stroomkringen!' });
+    if (needsSetup(ctx.profile, ctx.settings)) return setupScreen(page, ctx);
     const t = totals(ctx.progress);
     page.innerHTML = `
       <div class="center-page">
         <h1 class="hero-title">Hoi ${esc(ctx.profile.name)} <span class="hero-icon">${esc(ctx.profile.icon)}</span></h1>
-        <p class="hero-sub">Wat wil je doen? <a href="#/profielen" class="link">Niet ${esc(ctx.profile.name)}? Kies je profiel.</a></p>
+        <p class="hero-sub">Wat wil je doen?${isConnected(ctx.settings) && ctx.settings.cloudKlas ? ` <span class="muted">· klas ${esc(ctx.settings.cloudKlas.name)}</span>` : ''}</p>
         <div class="choices">
           <a class="choice choice--sandbox" href="#/zandbak">
             <div class="choice__art">${partIcon('battery')}${partIcon('lamp', { on: true })}${partIcon('motor')}</div>
@@ -225,9 +136,9 @@ const start = {
 };
 
 const profielen = {
-  title: 'Profielen',
+  title: 'Welkom',
   nav: 'start',
-  mount: (page, ctx) => profilePicker(page, ctx),
+  mount: (page, ctx) => setupScreen(page, ctx),
 };
 
 // ---------- Sandbox ----------
@@ -622,12 +533,11 @@ async function copyLink(link, what) {
 function connectCardHtml(s) {
   return `<section class="card">
     <h2 class="card__title">Koppelen aan Google Sheet</h2>
-    <p class="muted small">Bewaar klassen, profielen en sterren centraal in jouw Google Sheet. Hoe je die maakt, staat in <a href="https://github.com/SanderAnck/elektriciteit101/blob/main/google/KOPPELING.md" target="_blank" rel="noopener">de handleiding</a>.</p>
+    <p class="muted small">Krijg de resultaten van al je leerlingen per klas in jouw Google Sheet. Hoe je die maakt, staat in <a href="https://github.com/SanderAnck/elektriciteit101/blob/main/google/KOPPELING.md" target="_blank" rel="noopener">de handleiding</a>.</p>
     <label class="field"><span class="field__label">Adres van de web-app</span><input class="input input--small" name="cloudUrl" value="" placeholder="https://script.google.com/macros/s/…/exec"></label>
     <label class="field"><span class="field__label">Toestelcode</span><input class="input input--small" name="cloudCode" value="" autocomplete="off"></label>
     <label class="field"><span class="field__label">Naam van dit toestel</span><input class="input input--small" name="deviceName" value="${esc(s.deviceName || '')}" placeholder="bv. Chromebook leerkracht"></label>
     <button type="button" class="btn btn--primary" data-cloud-connect>Koppelen</button>
-    <p class="muted small">Bij het koppelen worden de profielen die nu op dit toestel staan gewist: daarna komt alles uit de sheet.</p>
   </section>`;
 }
 
@@ -667,9 +577,10 @@ const leerkracht = {
                 return `<tr><td class="who">${esc(p.icon)} ${esc(p.name)}</td>
                   ${LESSONS.map((l) => { const r = prog(p.id, l.id); return `<td class="cell${r?.done ? ' is-done' : ''}">${r?.done ? `${'★'.repeat(r.stars)}` : '·'}</td>`; }).join('')}
                   <td class="tot">${t.stars}</td>
-                  <td class="row-actions"><button type="button" class="btn btn--small btn--ghost" data-reset="${p.id}">Reset</button>
+                  <td class="row-actions"><button type="button" class="btn btn--small btn--ghost" data-rename="${p.id}">Hernoem</button>
+                  <button type="button" class="btn btn--small btn--ghost" data-reset="${p.id}">Reset</button>
                   <button type="button" class="btn btn--small btn--ghost" data-delete="${p.id}">Verwijder</button></td></tr>`;
-              }).join('')}</tbody></table></div>` : '<p class="muted">Er zijn nog geen leerlingprofielen op dit toestel.</p>'}
+              }).join('')}</tbody></table></div>` : '<p class="muted">De leerling heeft op dit toestel nog geen naam ingevuld.</p>'}
           </section>
           </div>
           <div class="teacher__col">
@@ -703,14 +614,18 @@ const leerkracht = {
       const b = e.target.closest('button');
       if (!b) return;
       if (await updateClick(b)) return;
-      if (b.dataset.reset) {
+      if (b.dataset.rename) {
+        const p = profiles.find((x) => x.id === b.dataset.rename);
+        const name = await promptModal('Leerling hernoemen', { label: 'Nieuwe naam', value: p.name, okLabel: 'Bewaar' });
+        if (name && name.trim()) { await renameProfile(p.id, name); reload(); }
+      } else if (b.dataset.reset) {
         const p = profiles.find((x) => x.id === b.dataset.reset);
         if (await confirmModal(`Voortgang van ${p.name} resetten?`, 'Alle sterren en lessen van deze leerling worden gewist.', 'Reset')) { await resetProgress(p.id); reload(); }
       } else if (b.dataset.delete) {
         const p = profiles.find((x) => x.id === b.dataset.delete);
-        if (await confirmModal(`Profiel ${p.name} verwijderen?`, 'Het profiel, de voortgang en de opgeslagen schakelingen worden gewist.', 'Verwijder')) { await deleteProfile(p.id); reload(); }
+        if (await confirmModal(`${p.name} verwijderen?`, 'De naam, de voortgang en de opgeslagen schakelingen worden gewist. Daarna vult de leerling opnieuw een naam in.', 'Verwijder')) { await deleteProfile(p.id); reload(); }
       } else if (b.matches('[data-reset-all]')) {
-        if (await confirmModal('Iedereen resetten?', 'De voortgang van alle leerlingen op dit toestel wordt gewist. De profielen blijven bestaan.', 'Reset iedereen')) { await resetProgress(null); reload(); }
+        if (await confirmModal('Iedereen resetten?', 'De voortgang op dit toestel wordt gewist. De naam blijft bestaan.', 'Reset iedereen')) { await resetProgress(null); reload(); }
       } else if (b.matches('[data-export]')) {
         downloadJson(await db.exportAll(), `stroomkringen-backup-${new Date().toISOString().slice(0, 10)}.json`);
       } else if (b.matches('[data-import]')) {
@@ -731,7 +646,6 @@ const leerkracht = {
         const code = page.querySelector('[name="cloudCode"]').value.trim();
         const deviceName = page.querySelector('[name="deviceName"]').value.trim();
         if (!url || !code) return showToast('Vul het adres en de toestelcode in.');
-        if (profiles.length && !(await confirmModal('Dit toestel koppelen?', 'De profielen en sterren die nu op dit toestel staan, worden gewist. Daarna komt alles uit de Google Sheet.', 'Koppel'))) return;
         b.disabled = true;
         try {
           await connect({ url, code, deviceName });
@@ -827,7 +741,7 @@ function classesCardHtml(classes) {
           <button type="button" class="btn btn--small btn--ghost" data-class-rename="${esc(c.id)}">Hernoem</button>
           <button type="button" class="btn btn--small btn--ghost" data-class-delete="${esc(c.id)}">Verwijder</button>
         </td></tr>`).join('')}</tbody></table></div>
-      <p class="muted small">Met de koppellink van een klas staat een Chromebook meteen in die klas. Leerlingen maken zelf hun profiel aan.</p>`
+      <p class="muted small">Open de koppellink van een klas één keer op elke Chromebook van die klas. De leerling vult daarna één keer zijn naam in.</p>`
       : '<p class="muted">Nog geen klassen. Maak er eerst één, bv. 5A.</p>'}
   </section>`;
 }
@@ -849,10 +763,10 @@ function pupilsCardHtml(classes, pupils) {
         ${LESSONS.map((l) => { const st = Number(p.lessons?.[l.id]) || 0; return `<td class="cell${st ? ' is-done' : ''}">${st ? '★'.repeat(st) : '·'}</td>`; }).join('')}
         <td class="tot">${Number(p.stars) || 0}</td>
         <td class="muted small" title="${esc(p.lastDevice || '')}">${esc(when(p.lastSeen))}${p.lastDevice ? `<br>${esc(p.lastDevice)}` : ''}</td>
-        <td class="row-actions">${p.hasPin ? `<button type="button" class="btn btn--small btn--ghost" data-pupil-pin="${esc(p.id)}" title="De leerling kiest daarna een nieuwe code">Code wissen</button>` : '<span class="muted small pin-none">geen code</span>'}
+        <td class="row-actions"><button type="button" class="btn btn--small btn--ghost" data-pupil-rename="${esc(p.id)}">Hernoem</button>
         <button type="button" class="btn btn--small btn--ghost" data-pupil-reset="${esc(p.id)}">Reset</button>
         <button type="button" class="btn btn--small btn--ghost" data-pupil-delete="${esc(p.id)}">Verwijder</button></td></tr>`).join('')}</tbody></table></div>`
-      : '<p class="muted">Nog geen leerlingen in deze klas. Ze maken hun profiel aan op een gekoppelde Chromebook.</p>'}
+      : '<p class="muted">Nog geen leerlingen in deze klas. Ze verschijnen hier zodra ze op hun gekoppelde Chromebook hun naam invullen.</p>'}
   </section>`;
 }
 
@@ -868,13 +782,13 @@ function deviceCardHtml(s) {
       <button type="button" class="btn" data-cloud-link>Koppellink (zonder klas)</button>
       <button type="button" class="btn btn--ghost" data-disconnect>Ontkoppelen</button>
     </div>
-    <p class="muted small">Versie ${esc(self.APP_VERSION)} · Op dit toestel staat enkel een tijdelijke kopie van de leerling die eraan werkt.</p>
+    <p class="muted small">Versie ${esc(self.APP_VERSION)} · De resultaten van de leerling op dit toestel gaan vanzelf naar de sheet.</p>
   </section>`;
 }
 
 const wipeCardHtml = () => `<section class="card card--danger">
     <h2 class="card__title">Opnieuw beginnen</h2>
-    <p class="muted small">Wis alle klassen, profielen en sterren uit de Google Sheet. Het script blijft werken en alle gekoppelde toestellen beginnen vanzelf als nieuw.</p>
+    <p class="muted small">Wis alle klassen, leerlingen en sterren uit de Google Sheet, bv. voor een nieuw schooljaar. Het script blijft werken en alle gekoppelde toestellen beginnen vanzelf als nieuw.</p>
     <button type="button" class="btn btn--danger" data-wipe>Google Sheet volledig wissen</button>
   </section>`;
 
@@ -977,18 +891,19 @@ async function teacherCloud(page, ctx) {
       if (name && name.trim()) await act('updateClass', { id: d.classRename, name: name.trim() }, 'Klas hernoemd.');
     } else if (d.classDelete) {
       const c = data.classes.find((x) => x.id === d.classDelete);
-      if (await confirmModal(`Klas ${c.name} verwijderen?`, `De klas en alle ${c.pupils} profielen met hun sterren worden uit de Google Sheet gewist. Toestellen van deze klas beginnen opnieuw.`, 'Verwijder')) {
+      if (await confirmModal(`Klas ${c.name} verwijderen?`, `De klas en alle ${c.pupils} leerlingen met hun sterren worden uit de Google Sheet gewist. Chromebooks van deze klas beginnen opnieuw.`, 'Verwijder')) {
         await act('deleteClass', { id: c.id }, `Klas ${c.name} is verwijderd.`);
       }
-    } else if (d.pupilPin) {
-      const p = pupil(d.pupilPin);
-      if (await confirmModal(`Code van ${p.name} wissen?`, `${p.name} wordt op elk toestel afgemeld en kiest bij het volgende openen een nieuwe code. De sterren blijven.`, 'Wis code', 'primary')) await act('resetPin', { id: p.id }, `De code van ${p.name} is gewist.`);
+    } else if (d.pupilRename) {
+      const p = pupil(d.pupilRename);
+      const name = await promptModal('Leerling hernoemen', { label: 'Nieuwe naam', value: p.name, okLabel: 'Bewaar' });
+      if (name && name.trim()) await act('renamePupil', { id: p.id, name: name.trim() }, 'Naam gewijzigd.');
     } else if (d.pupilReset) {
       const p = pupil(d.pupilReset);
       if (await confirmModal(`Voortgang van ${p.name} resetten?`, 'Alle sterren en lessen van deze leerling worden gewist, op elk toestel.', 'Reset')) await act('resetPupil', { id: p.id }, `${p.name} begint opnieuw.`);
     } else if (d.pupilDelete) {
       const p = pupil(d.pupilDelete);
-      if (await confirmModal(`Profiel ${p.name} verwijderen?`, 'Het profiel en alle sterren worden uit de Google Sheet gewist, op elk toestel.', 'Verwijder')) await act('deletePupil', { id: p.id }, `${p.name} is verwijderd.`);
+      if (await confirmModal(`${p.name} verwijderen?`, 'De leerling en alle sterren worden uit de Google Sheet gewist. Op de Chromebook vult de leerling daarna opnieuw een naam in.', 'Verwijder')) await act('deletePupil', { id: p.id }, `${p.name} is verwijderd.`);
     } else if (d.deviceName !== undefined) {
       await saveSettings({ deviceName: page.querySelector('[name="deviceName"]').value.trim() || 'Toestel' });
       showToast('Naam bewaard.');
@@ -1001,7 +916,7 @@ async function teacherCloud(page, ctx) {
     } else if (d.cloudLink !== undefined) {
       await copyLink(linkFor(await getSettings()), '');
     } else if (d.disconnect !== undefined) {
-      if (!(await confirmModal('Dit toestel ontkoppelen?', 'Dit toestel gebruikt de Google Sheet dan niet meer. Wat er tijdelijk op staat, wordt gewist. In de sheet blijft alles bewaard.', 'Ontkoppel'))) return;
+      if (!(await confirmModal('Dit toestel ontkoppelen?', 'Dit toestel stuurt dan geen resultaten meer naar de Google Sheet. De leerling en de sterren blijven op dit toestel, en in de sheet blijft alles bewaard.', 'Ontkoppel'))) return;
       await syncNow();
       await disconnect();
       showToast('Dit toestel is ontkoppeld.');
@@ -1009,7 +924,7 @@ async function teacherCloud(page, ctx) {
     } else if (d.wipe !== undefined) {
       const ok = await modal({
         title: 'Google Sheet volledig wissen?',
-        body: `<p>Alle klassen, profielen en sterren worden gewist. Dit kan je <b>niet</b> ongedaan maken. Het script en de koppelingen blijven werken: elk toestel begint vanzelf als nieuw.</p>
+        body: `<p>Alle klassen, leerlingen en sterren worden gewist. Dit kan je <b>niet</b> ongedaan maken. Het script en de koppelingen blijven werken: elk toestel begint vanzelf als nieuw.</p>
           <label class="field"><span class="field__label">Typ WISSEN om te bevestigen</span><input class="input" autocomplete="off" placeholder="WISSEN"></label>
           <p class="field__error" hidden>Typ WISSEN in hoofdletters.</p>`,
         actions: [
@@ -1033,18 +948,10 @@ const koppel = {
     const cfg = parseLink(ctx.param || '');
     history.replaceState(null, '', '#/start');
     if (!cfg) { showToast('Deze koppellink is niet geldig.'); return go('#/start'); }
-    const s = ctx.settings;
-    const same = isConnected(s) && s.cloudUrl === cfg.url && s.cloudCode === cfg.code;
-    const hasData = !same && (await listProfiles()).length > 0;
-    const name = await promptModal('Toestel koppelen', {
-      label: hasData ? 'Geef dit toestel een naam. Let op: de profielen die nu op dit toestel staan, worden gewist.' : 'Geef dit toestel een naam, zodat je het herkent',
-      value: s.deviceName || '', placeholder: 'bv. Chromebook 7', okLabel: 'Koppel',
-    });
-    if (name === null) return go('#/start');
     page.innerHTML = '<div class="center-page"><p class="muted">Bezig met koppelen…</p></div>';
     try {
-      await connect({ ...cfg, deviceName: name.trim() || 'Toestel' });
-      showToast('Dit toestel is gekoppeld.');
+      await connect({ ...cfg, deviceName: ctx.settings.deviceName || 'Chromebook' });
+      showToast('Deze Chromebook is gekoppeld.');
     } catch (err) {
       showToast(`Koppelen lukte niet: ${err.message}`);
     }

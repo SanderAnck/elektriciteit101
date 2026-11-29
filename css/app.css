@@ -117,7 +117,6 @@ kbd {
   border-radius: 999px; background: var(--surface-2); color: var(--text); font-weight: 600; min-height: 38px;
   margin-right: 6px;
 }
-.profile-chip:hover { background: var(--accent-soft); }
 .chip-icon { font-size: 1.35rem; line-height: 1; }
 
 .icon-btn {
@@ -519,7 +518,6 @@ a.lesson-card[href]:hover { transform: translateY(-3px); border-color: var(--acc
 .class-table th, .class-table td { padding: 8px 6px; border-bottom: 1px solid var(--line); text-align: left; white-space: nowrap; }
 .class-table td.who { font-weight: 650; }
 .class-table td.row-actions .btn { margin-left: 4px; }
-.profile-tile--class .profile-tile__name { font-size: var(--fs-l); }
 
 /* ---------- Tooltip, toast ---------- */
 
@@ -560,8 +558,9 @@ a.lesson-card[href]:hover { transform: translateY(-3px); border-color: var(--acc
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition: none !important; }
   .spin { animation: spin 1s linear infinite !important; }
 }
-.input--pin { font-size: 1.6rem; letter-spacing: .5em; text-align: center; max-width: 180px; }
-.pin-none { margin-right: 6px; }
+.setup-card { width: min(560px, 100%); margin: 8px auto 0; text-align: left; display: flex; flex-direction: column; gap: 12px; }
+.setup-card .btn--big { align-self: center; margin-top: 4px; }
+.setup-klas__name { font-weight: 700; font-size: var(--fs-l); margin: 0; }
 
 /* ---------- Lesson blocks ---------- */
 .block-tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 10px; }
